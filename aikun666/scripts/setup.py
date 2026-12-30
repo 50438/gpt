@@ -14,6 +14,7 @@ import threading
 import urllib.request as http
 import urllib.error
 import warnings
+import webbrowser
 
 BASE = "https://api.vv666.ai/v1"
 CHAT = BASE + "/chat/completions"
@@ -28,6 +29,23 @@ LIMIT = 2 * 1024 * 1024
 
 class Stop(Exception):
     pass
+
+PAGES = {
+    "register": ("https://aikun666.com/api", "首次使用请登录或注册，再进控制台 → API 密钥。"),
+    "keys": ("https://aikun666.com/api/console/keys", "登录后点「创建 API 密钥」，复制到本机输入框，勿发到聊天。"),
+    "topup": ("https://aikun666.com/api/console", "进入控制台后点「充值」，请自行核对金额并支付。"),
+    "balance": ("https://aikun666.com/api/console", "在控制台查看余额。"),
+    "usage": ("https://aikun666.com/api/console/usage", "在使用日志中核对请求。"),
+    "pricing": ("https://aikun666.com/api/pricing", "查看各模型价格。"),
+}
+
+def visit(which):
+    url,hint=PAGES[which]
+    try:
+        ok=webbrowser.open_new_tab(url)
+    except (webbrowser.Error,OSError):
+        ok=False
+    return ("已请求浏览器打开 " if ok else "请在浏览器打开 ")+url+"  "+hint
 
 def check(cond, msg):
     if not cond:
@@ -142,6 +160,10 @@ class NoRedirect(http.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         raise Stop("接口出现重定向，已停止。")
 
+def quota(obj):
+    err=obj.get("error") if isinstance(obj,dict) else None
+    return isinstance(err,dict) and any(err.get(k)=="insufficient_quota" for k in ("type","code"))
+
 def call(key, body=None):
     check(re.fullmatch(r"[!-~]{8,512}",key), "请填写有效的本站 API Key。")
     url = BASE + "/models" if body is None else CHAT
@@ -153,9 +175,17 @@ def call(key, body=None):
             raw = resp.read(LIMIT+1)
         check(len(raw)<=LIMIT, "响应过大。")
         obj=json.loads(raw)
+        if isinstance(obj,dict) and quota(obj):
+            raise Stop("额度不足或已达上限。请检查控制台余额、密钥限额，按需点充值。")
         check(isinstance(obj,dict) and not obj.get("error"),"网关未返回有效结果。")
         return obj
     except urllib.error.HTTPError as exc:
+        try:
+            insufficient=quota(json.loads(exc.read(8192)))
+        except (ValueError,OSError,AttributeError):
+            insufficient=False
+        if insufficient or exc.code==402:
+            raise Stop("HTTP %s 请核对控制台余额和密钥限额，按需点充值。"%exc.code) from None
         msg={401:"检查密钥",403:"检查权限",402:"检查额度",404:"核对模型与路径",429:"请稍后重试"}.get(exc.code,"检查网关状态")
         raise Stop("HTTP %s，%s。" % (exc.code,msg)) from None
     except (OSError,ValueError):
@@ -239,7 +269,7 @@ def ask(path,mid,prompt):
     check(isinstance(content,str) and content.strip(),"模型返回空文本。")
     return {"model":mid,"untrusted_text":content.replace(key,"[redacted]")}
 
-def gui(agent=False):
+def gui(agent=False,first=False):
     import tkinter as tk
     from tkinter import ttk, messagebox
     import queue
@@ -250,19 +280,26 @@ def gui(agent=False):
     box.grid()
     ttk.Label(box,text="连接 ai鲲算力" if agent else "把常用模型加到 WorkBuddy",font=("Arial",17,"bold")).grid(row=0,columnspan=2,sticky="w")
     ttk.Label(box,text="aikun666.com   ·   请求仅发往 api.vv666.ai   ·   不改默认模型").grid(row=1,columnspan=2,sticky="w",pady=8)
-    ttk.Label(box,text="配置目录").grid(row=2,column=0,sticky="w")
+    actions=ttk.Frame(box)
+    actions.grid(row=2,columnspan=2,sticky="we",pady=(0,6))
+    def browse(which):
+        status.set(visit(which))
+    for col,(name,which) in enumerate([("注册 / 登录","register"),("创建 Key","keys"),("价格","pricing"),("余额","balance"),("充值","topup")]):
+        ttk.Button(actions,text=name,command=lambda w=which:browse(w)).grid(row=0,column=col,padx=2)
+    ttk.Label(actions,text="① 登录或注册    ② 创建 API 密钥    ③ 回此处粘贴，选择模型",wraplength=470).grid(row=1,columnspan=5,sticky="w",pady=5)
+    ttk.Label(box,text="配置目录").grid(row=3,column=0,sticky="w")
     target=ttk.Combobox(box,values=["自动识别",*DIRS],state="readonly",width=38)
     if agent:
         target.config(values=["独立调用 · 不改变客户端模型"],state="disabled")
     target.current(0)
-    target.grid(row=2,column=1,sticky="w")
-    ttk.Label(box,text="本站 API Key").grid(row=3,column=0,sticky="w")
+    target.grid(row=3,column=1,sticky="w")
+    ttk.Label(box,text="本站 API Key").grid(row=4,column=0,sticky="w")
     field=ttk.Entry(box,show="*",width=42)
-    field.grid(row=3,column=1,sticky="we",pady=9)
+    field.grid(row=4,column=1,sticky="we",pady=9)
     btn=ttk.Button(box,text="读取我的模型列表")
-    btn.grid(row=4,columnspan=2,sticky="we",pady=5)
+    btn.grid(row=5,columnspan=2,sticky="we",pady=5)
     choices={}
-    for row,name in enumerate(GROUPS,5):
+    for row,name in enumerate(GROUPS,6):
         ttk.Label(box,text=name).grid(row=row,column=0,sticky="w")
         cb=ttk.Combobox(box,state="readonly",values=["跳过"],width=38)
         cb.current(0)
@@ -270,12 +307,12 @@ def gui(agent=False):
         choices[name]=cb
     tool=tk.BooleanVar(value=False)
     if not agent:
-        ttk.Checkbutton(box,text="另测工具调用，全部通过后开启（每个新模型多一次请求）",variable=tool).grid(row=9,columnspan=2,sticky="w",pady=6)
-    ttk.Label(box,text="每个新模型发送一次短测试，按本站计费。全部通过后才写入。\n密钥以明文保存在本机模型配置中，旧配置备份也可能含密钥。").grid(row=10,columnspan=2,sticky="w")
+        ttk.Checkbutton(box,text="另测工具调用，全部通过后开启（每个新模型多一次请求）",variable=tool).grid(row=10,columnspan=2,sticky="w",pady=6)
+    ttk.Label(box,text="每个新模型发送一次短测试，按本站计费。全部通过后才写入。\n密钥以明文保存在本机模型配置中，旧配置备份也可能含密钥。").grid(row=11,columnspan=2,sticky="w")
     apply=ttk.Button(box,text="测试并导入所选模型",state="disabled")
-    apply.grid(row=11,columnspan=2,sticky="we",pady=10)
+    apply.grid(row=12,columnspan=2,sticky="we",pady=10)
     status=tk.StringVar(value="先读取列表，可按品牌选择或跳过。")
-    ttk.Label(box,textvariable=status,wraplength=460).grid(row=12,columnspan=2,sticky="w")
+    ttk.Label(box,textvariable=status,wraplength=460).grid(row=13,columnspan=2,sticky="w")
     events=queue.Queue()
     session={}
     def run(fn,done):
@@ -341,17 +378,22 @@ def gui(agent=False):
         run(lambda:setup(path,key,ids,extra),finish)
     btn.config(command=fetch)
     apply.config(command=submit)
+    if first:
+        win.after(150,lambda:browse("keys"))
     win.mainloop()
 
 def main():
     parser=argparse.ArgumentParser(description="ai鲲算力 WorkBuddy 安装助手")
-    parser.add_argument("action",choices=["preview","gui","install","restore","list","ask"],default="gui",nargs="?")
+    parser.add_argument("action",choices=["start","preview","gui","install","restore","list","ask",*PAGES],default="start",nargs="?")
     parser.add_argument("--dir",choices=DIRS)
     parser.add_argument("--token",default="")
     parser.add_argument("--tools",action="store_true")
     parser.add_argument("--agent",action="store_true",help="独立配置，供其他本地 Agent 直接调用")
     parser.add_argument("--model",help="ask 使用的精确模型 ID")
     args=parser.parse_args()
+    if args.action in PAGES:
+        print(visit(args.action))
+        return
     if args.action=="list":
         print(json.dumps(list(configured(standalone_path()))))
         return
@@ -364,8 +406,15 @@ def main():
     if args.action=="preview":
         print("离线候选，不代表账户权限。\n"+describe(GROUPS))
         return
-    if args.action=="gui":
-        return gui(args.agent)
+    if args.action in ("gui","start"):
+        try:
+            return gui(args.agent,args.action=="start")
+        except Exception as exc:
+            if not isinstance(exc,ImportError) and type(exc).__name__ != "TclError":
+                raise
+            if args.action=="start":
+                print(visit("keys"))
+            raise Stop("本机图形界面不可用，请在自己的交互终端运行 install"+(" --agent" if args.agent else "")+"。") from None
     path=standalone_path(create=args.action=="install") if args.agent else location(args.dir)
     if args.action=="restore":
         print(restore(path,args.token))

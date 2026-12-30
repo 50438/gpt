@@ -54,6 +54,25 @@ class Cases(unittest.TestCase):
         m.setup(p,mockkey,ids[:1])
         self.fake.side_effect=lambda *a:{"model":ids[0],"choices":[{"message":{"content":mockkey}}]}
         self.assertNotIn(mockkey,str(m.ask(p,ids[0],"hi")))
+    def test_web(self):
+        with patch.object(m.webbrowser,"open_new_tab",return_value=True) as browser:
+            for action in m.PAGES:
+                result=m.visit(action)
+                self.assertIn("https://aikun666.com/api",result)
+                browser.assert_called_with(m.PAGES[action][0])
+            self.assertEqual(browser.call_count,6)
+        self.assertFalse(self.fake.called)
+        self.assertFalse(self.path.exists())
+    def test_offline_link(self):
+        with patch.object(m.webbrowser,"open_new_tab",side_effect=OSError):
+            self.assertIn("https://aikun666.com/api/console/keys",m.visit("keys"))
+    def test_quota(self):
+        self.assertTrue(m.quota({"error":{"code":"insufficient_quota"}}))
+        self.assertFalse(m.quota({"error":{"type":"rate_limit_error"}}))
+    def test_start(self):
+        with patch.object(sys,"argv",["setup.py","start","--agent"]),patch.object(m,"gui") as gui:
+            m.main()
+            gui.assert_called_once_with(True,True)
     def test_account(self):
         self.assertEqual([v[0] for v in m.candidates(mockkey).values()],ids)
         self.fake.return_value={}
