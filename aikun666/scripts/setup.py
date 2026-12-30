@@ -202,19 +202,58 @@ def setup(path,key,ids,tools=False):
 def describe(groups):
     return "\n".join(name+"  "+(", ".join(items) or "本版无匹配项") for name,items in groups.items())
 
-def gui():
+def standalone_path(home=None,create=False):
+    root=(Path.home() if home is None else Path(home)).resolve()
+    folder=root/".aikun666"
+    check(not folder.is_symlink() and folder.resolve().parent==root,"拒绝目录链接。")
+    if create:
+        folder.mkdir(mode=0o700,exist_ok=True)
+    check(folder.is_dir(),"请先在个人终端执行 gui --agent 或 install --agent。")
+    if os.name=="posix":
+        check(folder.stat().st_uid==os.getuid() and folder.stat().st_mode & 0o077 == 0,
+              "请确认 ~/.aikun666 目录仅当前用户可访问。")
+    path=folder/"models.json"
+    check(not path.is_symlink() and (not path.exists() or (path.is_file() and path.stat().st_nlink==1)), "密钥文件不应为链接。")
+    return path
+
+def configured(path):
+    raw=load(path)
+    check(raw is not None,"请先配置通用 Agent 模式。")
+    _,rows,_=decode(raw)
+    return {r["id"]:r["apiKey"] for r in rows
+            if r["id"] in sum(GROUPS.values(),[]) and r.get("url")==CHAT
+            and isinstance(r.get("apiKey"),str) and r["apiKey"]}
+
+def ask(path,mid,prompt):
+    check(mid in sum(GROUPS.values(),[]),"请指定本版可用的模型 ID。")
+    key=configured(path).get(mid)
+    check(key,"该模型尚未通过通用模式配置。")
+    check(0<len(prompt.strip())<=32000,"输入需为 1 至 32000 字符。")
+    body=dict(model=mid,messages=[dict(role="user",content=prompt)],stream=False,max_tokens=2048)
+    r=call(key,body)
+    check(r.get("model")==mid,"返回型号不一致。")
+    try:
+        content=r["choices"][0]["message"]["content"]
+    except (KeyError,TypeError,IndexError):
+        raise Stop("模型没有返回文本。") from None
+    check(isinstance(content,str) and content.strip(),"模型返回空文本。")
+    return {"model":mid,"untrusted_text":content.replace(key,"[redacted]")}
+
+def gui(agent=False):
     import tkinter as tk
     from tkinter import ttk, messagebox
     import queue
     win=tk.Tk()
-    win.title("ai鲲算力   /   WorkBuddy")
+    win.title("ai鲲算力   /   "+("Agent" if agent else "WorkBuddy"))
     win.resizable(False,False)
     box=ttk.Frame(win,padding=22)
     box.grid()
-    ttk.Label(box,text="把常用模型加到 WorkBuddy",font=("Arial",17,"bold")).grid(row=0,columnspan=2,sticky="w")
+    ttk.Label(box,text="连接 ai鲲算力" if agent else "把常用模型加到 WorkBuddy",font=("Arial",17,"bold")).grid(row=0,columnspan=2,sticky="w")
     ttk.Label(box,text="aikun666.com   ·   请求仅发往 api.vv666.ai   ·   不改默认模型").grid(row=1,columnspan=2,sticky="w",pady=8)
     ttk.Label(box,text="配置目录").grid(row=2,column=0,sticky="w")
     target=ttk.Combobox(box,values=["自动识别",*DIRS],state="readonly",width=38)
+    if agent:
+        target.config(values=["独立调用 · 不改变客户端模型"],state="disabled")
     target.current(0)
     target.grid(row=2,column=1,sticky="w")
     ttk.Label(box,text="本站 API Key").grid(row=3,column=0,sticky="w")
@@ -230,7 +269,8 @@ def gui():
         cb.grid(row=row,column=1,sticky="we",pady=3)
         choices[name]=cb
     tool=tk.BooleanVar(value=False)
-    ttk.Checkbutton(box,text="另测工具调用，全部通过后开启（每个新模型多一次请求）",variable=tool).grid(row=9,columnspan=2,sticky="w",pady=6)
+    if not agent:
+        ttk.Checkbutton(box,text="另测工具调用，全部通过后开启（每个新模型多一次请求）",variable=tool).grid(row=9,columnspan=2,sticky="w",pady=6)
     ttk.Label(box,text="每个新模型发送一次短测试，按本站计费。全部通过后才写入。\n密钥以明文保存在本机模型配置中，旧配置备份也可能含密钥。").grid(row=10,columnspan=2,sticky="w")
     apply=ttk.Button(box,text="测试并导入所选模型",state="disabled")
     apply.grid(row=11,columnspan=2,sticky="we",pady=10)
@@ -285,8 +325,8 @@ def gui():
             status.set("请选择模型。")
             return
         try:
-            path=location(target.get() if target.current() else None)
-        except Stop as e:
+            path=standalone_path(create=True) if agent else location(target.get() if target.current() else None)
+        except (Stop,OSError) as e:
             status.set(str(e))
             return
         extra=tool.get()
@@ -297,7 +337,7 @@ def gui():
             field.delete(0,"end")
             session.clear()
             status.set(result)
-            messagebox.showinfo("本地配置结果",result+"\n请保存撤回编号，重新打开 WorkBuddy 核对下拉菜单。")
+            messagebox.showinfo("本地配置结果",result+("\n请保存撤回编号。现在可调用已配置模型。" if agent else "\n请保存撤回编号，重新打开 WorkBuddy 核对下拉菜单。"))
         run(lambda:setup(path,key,ids,extra),finish)
     btn.config(command=fetch)
     apply.config(command=submit)
@@ -305,17 +345,28 @@ def gui():
 
 def main():
     parser=argparse.ArgumentParser(description="ai鲲算力 WorkBuddy 安装助手")
-    parser.add_argument("action",choices=["preview","gui","install","restore"],default="gui",nargs="?")
+    parser.add_argument("action",choices=["preview","gui","install","restore","list","ask"],default="gui",nargs="?")
     parser.add_argument("--dir",choices=DIRS)
     parser.add_argument("--token",default="")
     parser.add_argument("--tools",action="store_true")
+    parser.add_argument("--agent",action="store_true",help="独立配置，供其他本地 Agent 直接调用")
+    parser.add_argument("--model",help="ask 使用的精确模型 ID")
     args=parser.parse_args()
+    if args.action=="list":
+        print(json.dumps(list(configured(standalone_path()))))
+        return
+    if args.action=="ask":
+        if hasattr(sys.stdin,"reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8")
+        print(json.dumps(ask(standalone_path(),args.model,sys.stdin.read(32001))))
+        return
+    check(not args.agent or (not args.dir and not args.tools),"独立模式无需指定宿主目录或工具。")
     if args.action=="preview":
         print("离线候选，不代表账户权限。\n"+describe(GROUPS))
         return
     if args.action=="gui":
-        return gui()
-    path=location(args.dir)
+        return gui(args.agent)
+    path=standalone_path(create=args.action=="install") if args.agent else location(args.dir)
     if args.action=="restore":
         print(restore(path,args.token))
         return

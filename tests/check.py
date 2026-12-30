@@ -34,6 +34,26 @@ class Cases(unittest.TestCase):
         raw=json.dumps(obj,ensure_ascii=False).encode()
         self.path.write_bytes(raw)
         return raw
+    def test_standalone(self):
+        p=m.standalone_path(self.h,True)
+        token=m.setup(p,mockkey,ids[:1]).split()[-1]
+        self.assertEqual(list(m.configured(p)),ids[:1])
+        self.assertEqual(m.ask(p,ids[0],"问候")["untrusted_text"],"OK")
+        self.assertEqual(self.fake.call_args.args[1]["messages"],[{"role":"user","content":"问候"}])
+        self.assertFalse(self.path.exists())
+        m.restore(p,token)
+        self.assertFalse(p.exists())
+    def test_unconfigured(self):
+        p=m.standalone_path(self.h,True)
+        m.setup(p,mockkey,ids[:1])
+        for mid,prompt in [(ids[1],"hi"),(ids[0],""),(ids[0],"A"*32001),("fake","hi")]:
+            with self.assertRaises(m.Stop):m.ask(p,mid,prompt)
+        self.assertEqual(self.fake.call_count,1)
+    def test_redact(self):
+        p=m.standalone_path(self.h,True)
+        m.setup(p,mockkey,ids[:1])
+        self.fake.side_effect=lambda *a:{"model":ids[0],"choices":[{"message":{"content":mockkey}}]}
+        self.assertNotIn(mockkey,str(m.ask(p,ids[0],"hi")))
     def test_account(self):
         self.assertEqual([v[0] for v in m.candidates(mockkey).values()],ids)
         self.fake.return_value={}

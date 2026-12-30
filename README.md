@@ -1,10 +1,18 @@
 # ai鲲算力 · WorkBuddy 模型助手
 
-**v0.1.0 测试版**　[下载安装包](https://raw.githubusercontent.com/50438/gpt/aikun666-skill/skill/install.zip) · [校验值](skill/install.zip.sha256) · [查看脚本](aikun666/scripts/setup.py) · [API 控制台](https://aikun666.com/api) · [价格](https://aikun666.com/api/pricing)
+**v0.2.0 测试版**　[下载安装包](https://raw.githubusercontent.com/50438/gpt/aikun666-skill/skill/install.zip) · [校验值](skill/install.zip.sha256) · [查看脚本](aikun666/scripts/setup.py) · [API 控制台](https://aikun666.com/api) · [价格](https://aikun666.com/api/pricing)
 
 给本机 WorkBuddy 增加 GPT、Claude、Gemini、Grok 自定义模型。第三方 API 按实际调用计费。无需更改已有 Codex、CC Switch 或默认模型。
 
-## 安装
+## 发给你的 Agent
+
+复制下面这句话，发给可安装本地技能的桌面 Agent。
+
+> 请下载 https://raw.githubusercontent.com/50438/gpt/aikun666-skill/skill/install.zip ，检查并安装里面的 aikun666 技能，按 SKILL.md 接入 ai鲲算力。WorkBuddy 请添加四家可用模型，其他本地 Agent 请使用独立调用模式。保留原配置，让我自己在本机输入 Key 并确认费用。
+
+如果 WorkBuddy 只能从技能市场对话安装，请走下面的上传入口。截图只能帮助识别地址，不能保证自动执行。
+
+## WorkBuddy 安装
 
 1. 下载 install.zip，核对 SHA-256。WorkBuddy 桌面端打开「专家·技能·连接器 → 技能 → 添加技能 → 上传技能」，选择 ZIP。按客户端提示启用，打开新会话。
 2. 发送「使用 aikun666 帮我把四家可用模型加到 WorkBuddy，保留原模型，打开本机密钥输入窗口。」
@@ -12,6 +20,12 @@
 4. 重新打开 WorkBuddy，在输入框旁切换模型。若列表未刷新，先保存工作，再完全退出重开。首轮请用无敏感信息的短消息核对真实返回及后台用量。
 
 本地辅助脚本需要 Python 3.9+ 和 Tk。也可解压后进入 aikun666 文件夹，Windows 运行 `py -3 scripts/setup.py gui`，macOS 运行 `python3 scripts/setup.py gui`。无 Tk 时在个人交互终端将 gui 换为 install。preview 可离线预览，无需 Key。禁止把 Key 发到聊天或放入命令行。没有 Python 时可按 [使用说明](aikun666/SKILL.md) 手动添加。
+
+## 其他本机 Agent
+
+支持本地技能和 Python 3.9+ 执行的 Agent 可将 ZIP 解压到自己的技能目录，保留 aikun666 文件夹。启用技能后，请它「用 aikun666 打开独立调用配置」。如需手动操作，在技能目录运行 `python3 scripts/setup.py gui --agent`，Windows 用 py -3。无 Tk 时用 install --agent。在个人电脑上输入本站 Key 并授权测试。脚本在 ~/.aikun666/models.json 明文保存独立配置，不读取 WorkBuddy 的 Key。
+
+用 `python3 scripts/setup.py list` 查看本地已配置型号。发「请用 ai鲲算力的 Grok 写一句开场白」即可让具备脚本权限的 Agent 调用。每次 ask 仅发送一次用户明确指定的文本，按站内规则计费。此模式不改变宿主的模型下拉框，不支持纯网页聊天或无法执行脚本的客户端。撤回时额外加 --agent。
 
 ## 默认候选
 
