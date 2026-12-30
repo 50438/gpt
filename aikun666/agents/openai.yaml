@@ -1,0 +1,4 @@
+interface:
+  display_name: "ai鲲算力 · aikun666.com"
+  short_description: "在 WorkBuddy 中接入 GPT、Claude、Gemini 和 Grok"
+  default_prompt: "使用 $aikun666 帮我在本机 WorkBuddy 中检查并导入四家可用旗舰模型。"
