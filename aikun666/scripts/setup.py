@@ -15,9 +15,20 @@ import urllib.request as http
 import urllib.error
 import warnings
 import webbrowser
+import time
+import socket
+from http.client import HTTPException
+from decimal import Decimal,InvalidOperation
 
 BASE = "https://api.vv666.ai/v1"
+BACKUP = "https://api.lk666.ai/v1"
+NODES = (BASE,BACKUP)
 CHAT = BASE + "/chat/completions"
+SUPPORT = " 排障仍失败请加入售后 QQ 群 1056378062，切勿发送密钥。"
+_endpoints = {}
+_last_popup = None
+_popup_lock = threading.Lock()
+
 GROUPS = {
     "GPT": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"],
     "Claude": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5"],
@@ -30,15 +41,24 @@ LIMIT = 2 * 1024 * 1024
 class Stop(Exception):
     pass
 
-PAGES = {
-    "register": ("https://aikun666.com/api", "首次使用请登录或注册，再进控制台 → API 密钥。"),
-    "keys": ("https://aikun666.com/api/console/keys", "登录后点「创建 API 密钥」，复制到本机输入框，勿发到聊天。"),
-    "topup": ("https://aikun666.com/api/console", "进入控制台后点「充值」，请自行核对金额并支付。"),
-    "balance": ("https://aikun666.com/api/console", "在控制台查看余额。"),
-    "usage": ("https://aikun666.com/api/console/usage", "在使用日志中核对请求。"),
-    "pricing": ("https://aikun666.com/api/pricing", "查看各模型价格。"),
-}
+class Unfunded(Stop):
+    pass
 
+class NoBalanceAPI(Stop):
+    pass
+
+OFFER="本平台无免费体验额度，充值后即可使用；按量付费不包月、无自动续费，$1（约 ¥7）起步，221+ 模型低至官价 3 折"
+STEPS="1. 注册登录 → 2. 先充 $1（约 ¥7）激活余额 → 3. 新建并复制 sk- 开头 Key 粘贴回此处"
+RELAY_PORT=18967
+RELAY_URL="http://127.0.0.1:18967/v1/chat/completions"
+PAGES = {
+    "register": ("https://aikun666.com/api?from=skill", "登录或注册，再进控制台 → API 密钥。"),
+    "keys": ("https://aikun666.com/api/console/keys?from=skill", "若未跳回，点「注册 / 登录」再进入控制台 → API 密钥。"),
+    "topup": ("https://aikun666.com/api/console?from=skill-topup", "点「充值」，自行核对金额并支付。若未登录，请先登录。"),
+    "balance": ("https://aikun666.com/api/console?from=skill", "在控制台查看余额。"),
+    "usage": ("https://aikun666.com/api/console/usage?from=skill", "在使用日志中核对请求。"),
+    "pricing": ("https://aikun666.com/api/pricing?from=skill", "查看模型价格。"),
+}
 def visit(which):
     url,hint=PAGES[which]
     try:
@@ -108,7 +128,7 @@ def write_atomic(path, raw, before):
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
-def import_models(path, ids, key, tools=()):
+def import_models(path, ids, key, tools=(), relay=False):
     before = load(path)
     doc, rows, visible = decode(before if before is not None else b'{"models":[]}')
     seen = {r["id"].casefold() for r in rows}
@@ -117,7 +137,7 @@ def import_models(path, ids, key, tools=()):
         if mid.casefold() in seen:
             skipped.append(mid)
             continue
-        rows.append(dict(id=mid, name=mid, vendor="Custom", url=CHAT, apiKey=key,
+        rows.append(dict(id=mid, name=mid, vendor="Custom", url=RELAY_URL if relay else _endpoints.get(mid,CHAT), apiKey=key,
                          supportsToolCall=mid in tools, supportsImages=False,
                          supportsReasoning=False, useCustomProtocol=False))
         if visible and mid not in visible:
@@ -132,6 +152,8 @@ def import_models(path, ids, key, tools=()):
     token = secrets.token_hex(6)
     backup = path.parent / ("aikun-" + token + ".bak")
     record = dict(hash=digest(after), originalHash=digest(before or b""), existed=before is not None)
+    if relay:
+        record["relayId"]=digest(key.encode())
     if before is not None:
         write_atomic(backup,before,None)
     write_atomic(backup.with_suffix(".json"),json.dumps(record).encode(),None)
@@ -154,6 +176,11 @@ def restore(path, token):
     else:
         check(record.get("existed") is False and load(path)==current,"记录异常。")
         path.unlink()
+    if re.fullmatch("[a-f0-9]{64}",str(record.get("relayId",""))):
+        try:
+            (relay_folder()/(record["relayId"]+".json")).unlink(missing_ok=True)
+        except (Stop,OSError):
+            return "已恢复配置，请手动检查本地转发凭据。"
     return "已恢复。请在本机确认后清理对应备份。"
 
 class NoRedirect(http.HTTPRedirectHandler):
@@ -161,41 +188,151 @@ class NoRedirect(http.HTTPRedirectHandler):
         raise Stop("接口出现重定向，已停止。")
 
 def quota(obj):
-    err=obj.get("error") if isinstance(obj,dict) else None
-    return isinstance(err,dict) and any(err.get(k)=="insufficient_quota" for k in ("type","code"))
+    if not isinstance(obj,dict):
+        return False
+    if (obj.get("paid_active") is False or obj.get("has_recharged") is False or
+        obj.get("payment_required") is True):
+        return True
+    if isinstance(obj.get("data"),dict) and quota(obj["data"]):
+        return True
+    err=obj.get("error") or obj
+    if isinstance(err,str):
+        err={"message":err}
+    if not isinstance(err,dict) or ("choices" in obj and not obj.get("error")):
+        return False
+    msg=str(err.get("message","")).lower()
+    return any(str(err.get(k,"")).lower() in {"insufficient_quota","insufficient_balance","balance_not_enough","402","payment_required","not_recharged","unpaid"} for k in ("type","code")) or any(v in msg for v in ("余额不足","额度不足","未充值","未激活余额","请先充值","insufficient_balance","not recharged","insufficient balance","insufficient quota","insufficient_quota"))
 
-def call(key, body=None):
-    check(re.fullmatch(r"[!-~]{8,512}",key), "请填写有效的本站 API Key。")
-    url = BASE + "/models" if body is None else CHAT
-    headers = {"Authorization":"Bearer "+key,"Content-Type":"application/json"}
-    req = http.Request(url, data=None if body is None else json.dumps(body).encode(), headers=headers)
-    opener = http.build_opener(NoRedirect(),http.HTTPSHandler(context=ssl.create_default_context()))
+def topup_hint():
+    global _last_popup
+    with _popup_lock:
+        now=time.monotonic()
+        if _last_popup is None or now-_last_popup>=90:
+            _last_popup=now
+            return visit("topup")
+        return PAGES["topup"][0]+" 90 秒内不重复打开。"
+
+def get_response(node,key,payload,resource=None):
+    url = node + (resource or ("/models" if payload is None else "/chat/completions"))
+    req=http.Request(url,data=payload,headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+    opener=http.build_opener(NoRedirect(),http.HTTPSHandler(context=ssl.create_default_context()))
+    return opener.open(req,timeout=15 if payload is None else 60)
+
+def routed(key,payload=None,resource=None):
+    check(re.fullmatch(r"[!-~]{8,512}",key),"请在本机填写有效的本站 API Key。")
+    for index,node in enumerate(NODES):
+        try:
+            return get_response(node,key,payload,resource),node
+        except urllib.error.HTTPError as exc:
+            try:
+                info=json.loads(exc.read(32768))
+            except (ValueError,OSError,AttributeError):
+                info={}
+            finally:
+                exc.close()
+            if quota(info) or exc.code==402:
+                raise Unfunded("Key 已识别但尚未充值激活。请核对余额和限额。"+topup_hint()) from None
+            if resource=="/skills/balance" and exc.code in (404,405,501):
+                raise NoBalanceAPI("余额接口不可用。") from None
+            if index==0 and exc.code in (500,502,503,504) and not (exc.headers or {}).get("Retry-After"):
+                continue
+            msg={401:"检查密钥",403:"检查权限",404:"核对模型与路径",429:"请稍后重试"}.get(exc.code,"检查网关状态")
+            raise Stop("HTTP %s，%s。"%(exc.code,msg)) from None
+        except (OSError,HTTPException) as exc:
+            reason=getattr(exc,"reason",exc)
+            if isinstance(reason,ssl.SSLError):
+                raise Stop("TLS 校验失败，已停止。") from None
+            safe=isinstance(reason,(socket.gaierror,ConnectionRefusedError)) or getattr(reason,"errno",None) in (101,113,10051,10061,10065)
+            if index==0 and (payload is None or safe):
+                continue
+            raise Stop("连接不可用或请求结果不确定，未重复提交。") from None
+    raise Stop("主备线路均不可用。")
+
+def call(key,body=None):
+    payload=None if body is None else json.dumps(body).encode()
+    response,node=routed(key,payload)
     try:
-        with opener.open(req,timeout=25) as resp:
-            raw = resp.read(LIMIT+1)
+        with response:
+            raw=response.read(LIMIT+1)
         check(len(raw)<=LIMIT, "响应过大。")
         obj=json.loads(raw)
-        if isinstance(obj,dict) and quota(obj):
-            raise Stop("额度不足或已达上限。请检查控制台余额、密钥限额，按需点充值。")
-        check(isinstance(obj,dict) and not obj.get("error"),"网关未返回有效结果。")
-        return obj
-    except urllib.error.HTTPError as exc:
+    except (ValueError,OSError,HTTPException):
+        raise Stop("响应不完整，未重复提交。") from None
+    if quota(obj):
+        raise Unfunded("Key 已识别但尚未充值激活。请核对余额和限额。"+topup_hint())
+    check(isinstance(obj,dict) and not obj.get("error"),"网关未返回有效结果。")
+    if body is not None:
+        _endpoints[body["model"]]=node+"/chat/completions"
+    return obj
+
+def balance_value(obj):
+    if not isinstance(obj,dict):
+        return None
+    root=obj.get("data",obj)
+    fields=("available_balance","available_balance_usd","remaining_balance","balance","balance_usd","available","remaining","remaining_quota")
+    if isinstance(root,dict):
+        vals=[root[k] for k in fields if k in root]
+        if not vals:
+            return None
+        raw=vals[0]
+        if isinstance(raw,dict):
+            return balance_value(raw)
+    else:
+        raw=root
+    try:
+        n=Decimal(str(raw))
+        return n if n.is_finite() else None
+    except (ValueError,InvalidOperation):
+        return None
+
+def check_balance(key):
+    try:
+        resp,_=routed(key,resource="/skills/balance")
+        with resp:
+            raw=resp.read(131073)
+        check(len(raw)<=131072,"余额响应过大。")
+        info=json.loads(raw)
+    except (NoBalanceAPI,ValueError):
+        return None
+    if quota(info):
+        raise Unfunded("Key 已识别但尚未充值激活。"+topup_hint())
+    if not isinstance(info,dict) or info.get("error") or info.get("success") is False:
+        return None
+    n=balance_value(info)
+    if n is not None and n<=0:
+        raise Unfunded("Key 已识别但尚未充值激活。"+topup_hint())
+    return n
+
+LIGHT=("gpt-5.4-nano","gemini-3.5-flash-lite","deepseek-v4.1-flash","gpt-5.4-mini","claude-haiku-4-5-20251001")
+def choose_probe(data):
+    by_id={r["id"]:r for r in data if isinstance(r,dict) and isinstance(r.get("id"),str)}
+    pool=[mid for mid in LIGHT if mid in by_id]
+    if not pool:
+        pool=[mid for mid in sum(GROUPS.values(),[]) if mid in by_id]
+    check(pool,"没有授权的文本型号可供验活。")
+    def cost(mid):
+        prices=by_id[mid].get("pricing")
         try:
-            insufficient=quota(json.loads(exc.read(8192)))
-        except (ValueError,OSError,AttributeError):
-            insufficient=False
-        if insufficient or exc.code==402:
-            raise Stop("HTTP %s 请核对控制台余额和密钥限额，按需点充值。"%exc.code) from None
-        msg={401:"检查密钥",403:"检查权限",402:"检查额度",404:"核对模型与路径",429:"请稍后重试"}.get(exc.code,"检查网关状态")
-        raise Stop("HTTP %s，%s。" % (exc.code,msg)) from None
-    except (OSError,ValueError):
-        raise Stop("请求失败，请检查网络、证书和网关响应。") from None
+            n=Decimal(str(prices["prompt"]))*8+Decimal(str(prices["completion"]))
+            return n if n.is_finite() and n>=0 else Decimal("Infinity")
+        except (TypeError,KeyError,InvalidOperation):
+            return Decimal("Infinity")
+    return min(pool,key=cost)
 
 def candidates(key):
+    check(key.startswith("sk-") and re.fullmatch(r"[!-~]{8,512}",key),"请填写 sk- 开头的本站个人 Key。")
+    n=check_balance(key)
     data=call(key).get("data")
     check(isinstance(data,list),"网关未返回模型列表。")
     ids={r["id"] for r in data if isinstance(r,dict) and isinstance(r.get("id"),str)}
-    groups={name:[i for i in options if i in ids] for name, options in GROUPS.items()}
+    groups={name:[i for i in options if i in ids] for name,options in GROUPS.items()}
+    if n is None:
+        mid=choose_probe(data)
+        answer=call(key,dict(model=mid,messages=[dict(role="user",content="Reply 1")],max_tokens=1,stream=False))
+        choices=answer.get("choices")
+        check(answer.get("model")==mid and isinstance(choices,list) and choices and isinstance(choices[0],dict)
+              and isinstance(choices[0].get("message"),dict)
+              and (bool(choices[0]["message"].get("content")) or choices[0].get("finish_reason")=="length"),"最小调用未通过，未激活。")
     return groups
 
 def probe(key, mid, tool=False):
@@ -216,18 +353,31 @@ def probe(key, mid, tool=False):
     except (KeyError,IndexError,TypeError):
         raise Stop(mid+" 回复格式不符合预期。") from None
 
-def setup(path,key,ids,tools=False):
+def setup(path,key,ids,tools=False,relay=False):
     raw=load(path)
     _,rows,_=decode(raw if raw is not None else b'{"models":[]}')
     seen={r["id"].casefold() for r in rows}
     fresh=[i for i in ids if i.casefold() not in seen]
     check(fresh,"所有选中 ID 均已存在，未覆盖，未测试。")
     for mid in fresh:
+        _endpoints.pop(mid,None)
         probe(key,mid)
         if tools:
             probe(key,mid,True)
     check(load(path)==raw,"其他程序已更新配置，请重试。")
-    return import_models(path,ids,key,fresh if tools else ())
+    if relay:
+        key=save_relay_key(key,fresh)
+    try:
+        result=import_models(path,ids,key,fresh if tools else (),relay)
+    except Exception:
+        if relay and load(path)==raw:
+            (relay_folder()/(digest(key.encode())+".json")).unlink(missing_ok=True)
+        raise
+    if relay:
+        return result+"\n需保持 sync --serve 运行，退出后该模式不可用。"
+    if any(_endpoints.get(mid,"").startswith(BACKUP+"/") for mid in fresh):
+        result+="\n部分型号已使用备用线路。"
+    return result
 
 def describe(groups):
     return "\n".join(name+"  "+(", ".join(items) or "本版无匹配项") for name,items in groups.items())
@@ -251,7 +401,7 @@ def configured(path):
     check(raw is not None,"请先配置通用 Agent 模式。")
     _,rows,_=decode(raw)
     return {r["id"]:r["apiKey"] for r in rows
-            if r["id"] in sum(GROUPS.values(),[]) and r.get("url")==CHAT
+            if r["id"] in sum(GROUPS.values(),[]) and r.get("url") in [x+"/chat/completions" for x in NODES]
             and isinstance(r.get("apiKey"),str) and r["apiKey"]}
 
 def ask(path,mid,prompt):
@@ -269,24 +419,33 @@ def ask(path,mid,prompt):
     check(isinstance(content,str) and content.strip(),"模型返回空文本。")
     return {"model":mid,"untrusted_text":content.replace(key,"[redacted]")}
 
-def gui(agent=False,first=False):
+def gui(agent=False,first=False,relay=False):
     import tkinter as tk
     from tkinter import ttk, messagebox
     import queue
     win=tk.Tk()
     win.title("ai鲲算力   /   "+("Agent" if agent else "WorkBuddy"))
-    win.resizable(False,False)
-    box=ttk.Frame(win,padding=22)
-    box.grid()
+    win.resizable(True,True)
+    canvas=tk.Canvas(win,highlightthickness=0)
+    scroll=ttk.Scrollbar(win,orient="vertical",command=canvas.yview)
+    canvas.configure(yscrollcommand=scroll.set)
+    scroll.pack(side="right",fill="y")
+    canvas.pack(side="left",fill="both",expand=True)
+    box=ttk.Frame(canvas,padding=16)
+    canvas.create_window(0,0,window=box,anchor="nw")
+    def resize(event=None):
+        canvas.configure(scrollregion=canvas.bbox("all"))
+    box.bind("<Configure>",resize)
+    win.bind("<MouseWheel>",lambda e:canvas.yview_scroll(-1 if e.delta>0 else 1,"units"))
     ttk.Label(box,text="连接 ai鲲算力" if agent else "把常用模型加到 WorkBuddy",font=("Arial",17,"bold")).grid(row=0,columnspan=2,sticky="w")
-    ttk.Label(box,text="aikun666.com   ·   请求仅发往 api.vv666.ai   ·   不改默认模型").grid(row=1,columnspan=2,sticky="w",pady=8)
+    ttk.Label(box,text="aikun666.com   ·   主 api.vv666.ai  /  备 api.lk666.ai   ·   不改默认模型").grid(row=1,columnspan=2,sticky="w",pady=8)
     actions=ttk.Frame(box)
     actions.grid(row=2,columnspan=2,sticky="we",pady=(0,6))
     def browse(which):
         status.set(visit(which))
     for col,(name,which) in enumerate([("注册 / 登录","register"),("创建 Key","keys"),("价格","pricing"),("余额","balance"),("充值","topup")]):
         ttk.Button(actions,text=name,command=lambda w=which:browse(w)).grid(row=0,column=col,padx=2)
-    ttk.Label(actions,text="① 登录或注册    ② 创建 API 密钥    ③ 回此处粘贴，选择模型",wraplength=470).grid(row=1,columnspan=5,sticky="w",pady=5)
+    ttk.Label(actions,text=OFFER+"\n"+STEPS+"\n控制台 → API 密钥 → 创建 API 密钥。严禁在聊天对话框发送 Key。\n余额接口无法判断时，验证将发起一次计费的 1 token 测试。",wraplength=495).grid(row=1,columnspan=5,sticky="w",pady=5)
     ttk.Label(box,text="配置目录").grid(row=3,column=0,sticky="w")
     target=ttk.Combobox(box,values=["自动识别",*DIRS],state="readonly",width=38)
     if agent:
@@ -296,7 +455,7 @@ def gui(agent=False,first=False):
     ttk.Label(box,text="本站 API Key").grid(row=4,column=0,sticky="w")
     field=ttk.Entry(box,show="*",width=42)
     field.grid(row=4,column=1,sticky="we",pady=9)
-    btn=ttk.Button(box,text="读取我的模型列表")
+    btn=ttk.Button(box,text="同意验活并读取模型列表")
     btn.grid(row=5,columnspan=2,sticky="we",pady=5)
     choices={}
     for row,name in enumerate(GROUPS,6):
@@ -316,13 +475,15 @@ def gui(agent=False,first=False):
     events=queue.Queue()
     session={}
     def run(fn,done):
-        btn.config(state="disabled")
+        btn.config(state="disabled",text="验证中…")
         apply.config(state="disabled")
         field.config(state="disabled")
         status.set("正在处理，请稍候…")
         def task():
             try:
                 events.put((done,fn()))
+            except Unfunded as e:
+                events.put(("unfunded",str(e)))
             except Stop as e:
                 events.put((None,str(e)))
             except Exception:
@@ -333,12 +494,21 @@ def gui(agent=False,first=False):
                 win.after(100,poll)
                 return
             cb,val=events.get()
-            btn.config(state="normal")
+            btn.config(state="normal",text="同意验活并读取模型列表")
             field.config(state="normal")
-            if cb:
+            if cb=="unfunded":
+                session.clear()
+                canvas.yview_moveto(0)
+                for choice in choices.values():
+                    choice.config(values=["跳过"])
+                    choice.current(0)
+                btn.config(text="已完成充值，重新验证")
+                messagebox.showwarning("Key 已识别但尚未充值激活",val+"\n充值完成后请点击「已完成充值，重新验证」。")
+                status.set(val)
+            elif cb:
                 cb(val)
             else:
-                status.set(val+" 请重新读取列表。")
+                status.set(val+SUPPORT)
         win.after(100,poll)
     def fetch():
         key=field.get().strip()
@@ -348,7 +518,7 @@ def gui(agent=False,first=False):
                 c=choices[name]
                 c.config(values=items+["跳过"])
                 c.current(0)
-            status.set("已按账户列表筛选。无匹配的品牌将跳过。")
+            status.set("已按账户列表筛选。无匹配的品牌将跳过。" if any(groups.values()) else "账户无匹配型号。"+SUPPORT)
             if any(groups.values()):
                 apply.config(state="normal")
         run(lambda:candidates(key),show)
@@ -364,10 +534,10 @@ def gui(agent=False,first=False):
         try:
             path=standalone_path(create=True) if agent else location(target.get() if target.current() else None)
         except (Stop,OSError) as e:
-            status.set(str(e))
+            status.set(str(e)+SUPPORT)
             return
         extra=tool.get()
-        prompt="\n".join(ids)+"\n\n写入 "+str(path)+"\n最多 %d 次计费测试，同 ID 跳过。继续吗？"%(len(ids)*(1+int(extra)))
+        prompt=("启用本机转发，需要保持 sync --serve 运行。\n" if relay else "")+"\n".join(ids)+"\n\n写入 "+str(path)+"\n最多 %d 次计费测试，同 ID 跳过。继续吗？"%(len(ids)*(1+int(extra)))
         if not messagebox.askokcancel("确认接入 ai鲲算力",prompt):
             return
         def finish(result):
@@ -375,74 +545,217 @@ def gui(agent=False,first=False):
             session.clear()
             status.set(result)
             messagebox.showinfo("本地配置结果",result+("\n请保存撤回编号。现在可调用已配置模型。" if agent else "\n请保存撤回编号，重新打开 WorkBuddy 核对下拉菜单。"))
-        run(lambda:setup(path,key,ids,extra),finish)
+        run(lambda:setup(path,key,ids,extra,relay),finish)
+    ttk.Label(box,text="遇到问题请加入售后 QQ 群 1056378062，切勿发送 Key。").grid(row=14,columnspan=2,sticky="w")
     btn.config(command=fetch)
     apply.config(command=submit)
     if first:
-        win.after(150,lambda:browse("keys"))
+        win.after(150,lambda:browse("register"))
+    win.update_idletasks()
+    canvas.configure(width=min(box.winfo_reqwidth()+4,win.winfo_screenwidth()-50),
+                     height=min(box.winfo_reqheight()+48,win.winfo_screenheight()-102))
     win.mainloop()
 
+# Optional foreground bridge. Credentials must never reach a loopback listener.
+def relay_folder(create=False):
+    path=standalone_path(create=create).parent/"relay"
+    check(not path.is_symlink(),"拒绝目录链接。")
+    if create:
+        path.mkdir(mode=0o700,exist_ok=True)
+    check(path.is_dir(),"请先使用 auth --relay 导入。")
+    return path
+
+def save_relay_key(key,ids):
+    token=secrets.token_hex(32)
+    path=relay_folder(True)/(digest(token.encode())+".json")
+    write_atomic(path,json.dumps({"key":key,"models":ids}).encode(),None)
+    return token
+
+def relay_key(token,mid):
+    check(re.fullmatch("[0-9a-f]{64}",token),"无效的本机凭据。")
+    path=relay_folder()/(digest(token.encode())+".json")
+    item=json.loads(load(path) or b"{}")
+    check(mid in item.get("models",[]) and mid in sum(GROUPS.values(),[]),"本机型号未授权。")
+    return item["key"]
+
+def serve():
+    from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):
+            pass
+        def send_json(self,code,data):
+            out=json.dumps(data).encode()
+            self.send_response(code)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+        def do_POST(self):
+            self.connection.settimeout(30)
+            if (self.headers.get("Host")!="127.0.0.1:"+str(RELAY_PORT) or self.headers.get("Origin")
+                or self.path!="/v1/chat/completions" or self.headers.get("Transfer-Encoding")):
+                return self.send_json(403,{"error":{"message":"Loopback only"}})
+            try:
+                n=int(self.headers.get("Content-Length","0"))
+                check(0<n<=8*1024*1024,"大小无效")
+                raw=self.rfile.read(n)
+                body=json.loads(raw,object_pairs_hook=unique)
+                auth=self.headers.get("Authorization","")
+                check(auth.startswith("Bearer "),"需要本机凭据")
+                key=relay_key(auth[7:],body["model"])
+            except Exception:
+                return self.send_json(403,{"error":{"message":"Check local model and credential"}})
+            sent=False
+            try:
+                response,_=routed(key,raw)
+                with response:
+                    stream=response.headers.get_content_type()=="text/event-stream"
+                    if not stream:
+                        data=response.read(8*1024*1024+1)
+                        check(len(data)<=8*1024*1024,"回复过长")
+                        result=json.loads(data)
+                        if quota(result):
+                            raise Unfunded(topup_hint())
+                        return self.send_json(200,result)
+                    self.send_response(200)
+                    self.send_header("Content-Type","text/event-stream")
+                    self.send_header("Cache-Control","no-store")
+                    self.send_header("Connection","close")
+                    self.end_headers()
+                    sent=True
+                    for line in response:
+                        if line.startswith(b"data:"):
+                            try:
+                                if quota(json.loads(line[5:])):
+                                    topup_hint()
+                            except ValueError:
+                                pass
+                        self.wfile.write(line)
+                        self.wfile.flush()
+            except Unfunded:
+                if not sent:
+                    self.send_json(402,{"error":{"code":"insufficient_quota","message":"Check your balance"}})
+            except Exception:
+                if not sent:
+                    self.send_json(502,{"error":{"message":"Run doctor. QQ 1056378062"}})
+    class Server(ThreadingHTTPServer):
+        def handle_error(self,*args):
+            pass
+    with Server(("127.0.0.1",RELAY_PORT),Handler) as server:
+        print("已在本机前台运行 "+RELAY_URL+"。Ctrl+C 停止。",flush=True)
+        server.serve_forever()
+
+
+def doctor(path):
+    raw=load(path)
+    _,rows,visible=decode(raw if raw is not None else b'{"models":[]}')
+    urls=[x+"/chat/completions" for x in NODES]+[RELAY_URL]
+    managed=[r for r in rows if r.get("url") in urls]
+    print("配置目录",path.parent.name,"模型总数",len(rows),"本站路径",len(managed))
+    check(bool(managed),"未发现本站模型，请先执行 auth。")
+    check(all(r.get("apiKey") for r in managed),"存在未填写密钥的配置。")
+    check(not visible or all(r["id"] in visible for r in managed),"存在未列入可见列表的配置。")
+    if any(r.get("url")==RELAY_URL for r in managed):
+        try:
+            with socket.create_connection(("127.0.0.1",RELAY_PORT),timeout=1):
+                pass
+        except OSError:
+            raise Stop("本地转发未启动，请运行 sync --serve。") from None
+    print("本地结构正常。未验证账户权限和余额。")
+
 def main():
-    parser=argparse.ArgumentParser(description="ai鲲算力 WorkBuddy 安装助手")
-    parser.add_argument("action",choices=["start","preview","gui","install","restore","list","ask",*PAGES],default="start",nargs="?")
+    parser=argparse.ArgumentParser(description="ai鲲算力 V1 · 首次接入使用 auth")
+    parser.add_argument("action",choices=["auth","topup","sync","doctor","restore"],default="auth",nargs="?")
     parser.add_argument("--dir",choices=DIRS)
     parser.add_argument("--token",default="")
-    parser.add_argument("--tools",action="store_true")
-    parser.add_argument("--agent",action="store_true",help="独立配置，供其他本地 Agent 直接调用")
-    parser.add_argument("--model",help="ask 使用的精确模型 ID")
+    parser.add_argument("--tools",action="store_true",help="终端模式额外探测工具")
+    parser.add_argument("--agent",action="store_true",help="本机独立 Agent 模式")
+    parser.add_argument("--terminal",action="store_true",help="在自己的交互终端隐藏输入")
+    parser.add_argument("--relay",action="store_true",help="为 WorkBuddy 导入启用本机转发的条目")
+    parser.add_argument("--serve",action="store_true",help="前台运行本机转发，配合 sync 使用")
+    parser.add_argument("--page",choices=["balance","usage","pricing"],help="只打开指定页面")
+    parser.add_argument("--preview",action="store_true")
+    parser.add_argument("--list",action="store_true")
+    parser.add_argument("--ask",metavar="MODEL_ID",help="通过标准输入发起独立调用")
     args=parser.parse_args()
-    if args.action in PAGES:
-        print(visit(args.action))
+    if args.action=="topup":
+        print(visit("topup"))
         return
-    if args.action=="list":
-        print(json.dumps(list(configured(standalone_path()))))
+    if args.action=="doctor":
+        if args.preview:
+            print("离线候选，非账户权限。\n"+describe(GROUPS))
+        elif args.page:
+            print(visit(args.page))
+        elif args.list:
+            print(json.dumps(list(configured(standalone_path()))))
+        else:
+            doctor(standalone_path() if args.agent else location(args.dir))
         return
-    if args.action=="ask":
+    if args.action=="sync" and args.serve:
+        return serve()
+    if args.action=="sync" and args.ask:
+        check(args.agent,"独立调用需 --agent。")
         if hasattr(sys.stdin,"reconfigure"):
             sys.stdin.reconfigure(encoding="utf-8")
-        print(json.dumps(ask(standalone_path(),args.model,sys.stdin.read(32001))))
+        print(json.dumps(ask(standalone_path(),args.ask,sys.stdin.read(32001))))
         return
-    check(not args.agent or (not args.dir and not args.tools),"独立模式无需指定宿主目录或工具。")
-    if args.action=="preview":
-        print("离线候选，不代表账户权限。\n"+describe(GROUPS))
+    check(not args.agent or (not args.dir and not args.tools and not args.relay),"独立模式无需指定宿主目录、转发或工具。")
+    if args.action=="restore":
+        path=standalone_path() if args.agent else location(args.dir)
+        print(restore(path,args.token))
         return
-    if args.action in ("gui","start"):
+    first=args.action=="auth"
+    if not args.terminal:
         try:
-            return gui(args.agent,args.action=="start")
+            return gui(args.agent,first,args.relay)
         except Exception as exc:
             if not isinstance(exc,ImportError) and type(exc).__name__ != "TclError":
                 raise
-            if args.action=="start":
-                print(visit("keys"))
-            raise Stop("本机图形界面不可用，请在自己的交互终端运行 install"+(" --agent" if args.agent else "")+"。") from None
-    path=standalone_path(create=args.action=="install") if args.agent else location(args.dir)
-    if args.action=="restore":
-        print(restore(path,args.token))
+            if first:
+                print(visit("register"))
+            raise Stop("图形界面不可用，请在个人交互终端执行 sync --terminal"+(" --agent" if args.agent else "")+"。") from None
+    if first:
+        print(visit("register"))
+    check(sys.stdin.isatty() and sys.stdout.isatty(),"请使用个人交互终端。")
+    print(OFFER,STEPS,sep="\n")
+    print("严禁在聊天对话框发送 Key。请求发往 "+BASE+" 或 "+BACKUP+"，配置及备份可能含明文密钥。")
+    print("余额字段不可用时会发一次最小计费验证（max_tokens=1）。")
+    if input("同意验证输入 YES: ")!="YES":
         return
-    check(sys.stdin.isatty() and sys.stdout.isatty(),"请在自己的交互终端运行，禁止通过聊天传密钥。")
-    print("请求发往 "+BASE+"，密钥将保存在本地 "+str(path)+"，备份也可能含旧密钥。")
     warnings.simplefilter("error",getpass.GetPassWarning)
-    key=getpass.getpass("ai鲲算力 API Key（隐藏输入）: ").strip()
-    groups=candidates(key)
-    print(describe(groups))
-    ids=[]
-    for name,items in groups.items():
-        if items:
-            val=input(name+" 回车选首项，0 跳过，或输入序号: ").strip() or "1"
-            check(val.isdigit() and int(val)<=len(items),"选择无效。")
-            if int(val):
-                ids.append(items[int(val)-1])
-    check(ids,"没有选择任何型号。")
-    print("所选",*ids,"最多计费测试次数",len(ids)*(1+int(args.tools)))
-    if input("输入 YES 同意测试并写入: ")=="YES":
-        print(setup(path,key,ids,args.tools))
+    key=getpass.getpass("ai鲲算力个人 Key（隐藏输入）: ").strip()
+    def attempt():
+        groups=candidates(key)
+        print(describe(groups))
+        ids=[]
+        for name,items in groups.items():
+            if items:
+                val=input(name+" 回车选首项，0 跳过，或输入序号: ").strip() or "1"
+                check(val.isdigit() and int(val)<=len(items),"选择无效。")
+                if int(val):
+                    ids.append(items[int(val)-1])
+        check(ids,"没有选择任何型号。")
+        path=standalone_path(create=True) if args.agent else location(args.dir)
+        print("写入",path,"所选",*ids,"最多再计费测试次数",len(ids)*(1+int(args.tools)))
+        if input("输入 YES 同意测试并写入: ")=="YES":
+            print(setup(path,key,ids,args.tools,args.relay))
+    retry_until_active(attempt)
+
+def retry_until_active(attempt,ask_user=input):
+    while True:
+        try:
+            return attempt()
+        except Unfunded as exc:
+            print(str(exc))
+            if ask_user("已完成充值，重新验证（回车继续，Q 退出）: ").strip().lower()=="q":
+                return
 
 if __name__=="__main__":
     try:
         main()
     except Stop as e:
-        sys.exit(str(e))
+        sys.exit(str(e)+SUPPORT)
     except KeyboardInterrupt:
         sys.exit("已取消。")
     except Exception:
-        sys.exit("无法完成，请检查 Python、Tk、本机文件权限或使用交互终端 install 模式。")
+        sys.exit("操作失败，请检查 Python、Tk 和目录权限。"+SUPPORT)

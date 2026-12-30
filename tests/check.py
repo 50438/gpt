@@ -1,5 +1,5 @@
 """Offline regression suite. No keys or network required."""
-import importlib.util
+import importlib.util,io,urllib.error
 import json
 from pathlib import Path
 import tempfile
@@ -11,7 +11,7 @@ p=Path(sys.argv.pop(1)) if len(sys.argv)>1 else Path(__file__).resolve().parents
 spec=importlib.util.spec_from_file_location("helper",p)
 m=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-mockkey="test-only-do-not-use"
+mockkey="sk-"+"test-only-do-not-use"
 ids=[v[0] for v in m.GROUPS.values()]
 
 def reply(k,body=None):
@@ -27,6 +27,8 @@ class Cases(unittest.TestCase):
         self.h=Path(self.tmp.name)
         (self.h/".workbuddy").mkdir()
         self.path=m.location(home=self.h)
+        m._last_popup=None
+        self.real=m.call
         self.call=patch.object(m,"call",side_effect=reply)
         self.fake=self.call.start()
         self.addCleanup(self.call.stop)
@@ -70,10 +72,110 @@ class Cases(unittest.TestCase):
         self.assertTrue(m.quota({"error":{"code":"insufficient_quota"}}))
         self.assertFalse(m.quota({"error":{"type":"rate_limit_error"}}))
     def test_start(self):
-        with patch.object(sys,"argv",["setup.py","start","--agent"]),patch.object(m,"gui") as gui:
+        with patch.object(sys,"argv",["setup.py","auth","--agent"]),patch.object(m,"gui") as gui:
             m.main()
-            gui.assert_called_once_with(True,True)
-    def test_account(self):
+            gui.assert_called_once_with(True,True,False)
+    def test_00_block_recharge_retry(self):
+        p=self.path
+        state={"paid":False}
+        log=[]
+        def gateway(node,key,payload,resource):
+            if resource:
+                log.append("balance")
+                return io.BytesIO(json.dumps({"data":{"balance": "0.01" if state["paid"] else "0"}}).encode())
+            log.append("chat" if payload else "models")
+            return io.BytesIO(json.dumps(reply(key,json.loads(payload) if payload else None)).encode())
+        def attempt():
+            g=m.candidates(mockkey)
+            return m.setup(p,mockkey,[g["GPT"][0]])
+        def user(question):
+            self.assertIn("已完成充值，重新验证",question)
+            self.assertFalse(p.exists())
+            self.assertFalse(list(p.parent.iterdir()))
+            self.assertEqual(log,["balance"])
+            state["paid"]=True
+            return ""
+        with patch.object(m,"call",self.real),patch.object(m,"get_response",side_effect=gateway),patch.object(m.webbrowser,"open_new_tab",return_value=True) as web:
+            msg=m.retry_until_active(attempt,user)
+            web.assert_called_once_with("https://aikun666.com/api/console?from=skill-topup")
+            self.assertEqual(log,["balance","balance","models","chat"])
+            self.assertIn("新增",msg)
+            self.assertTrue(p.exists())
+    def test_minimal_probe(self):
+        data={"data":[{"id":ids[0]},{"id":m.LIGHT[1],"pricing":{"prompt":"0.1","completion":"0.1"}},{"id":m.LIGHT[0],"pricing":{"prompt":1,"completion":2}}]}
+        self.fake.side_effect=[data,{"model":m.LIGHT[1],"choices":[{"message":{"content":"1"}}]}]
+        with patch.object(m,"check_balance",return_value=None):m.candidates(mockkey)
+        self.assertEqual(self.fake.call_args.args[1]["max_tokens"],1)
+        self.assertEqual(self.fake.call_args.args[1]["model"],m.LIGHT[1])
+    def test_models_200_not_enough(self):
+        self.fake.side_effect=[reply(None),{"choices":[]}]
+        with patch.object(m,"check_balance",return_value=None),self.assertRaises(m.Stop):
+            m.candidates(mockkey)
+        self.assertFalse(self.path.exists())
+    def test_failover(self):
+        fail=urllib.error.HTTPError("https://invalid",503,"mock",{},io.BytesIO(b"{}"))
+        with patch.object(m,"get_response",side_effect=[fail,io.BytesIO(b'{"data":[]}')]) as req:
+            self.real(mockkey)
+            self.assertEqual([a.args[0] for a in req.call_args_list],list(m.NODES))
+    def test_backup_for_chat(self):
+        with patch.object(m,"get_response",side_effect=[ConnectionRefusedError(),io.BytesIO(json.dumps(reply(None,{"model":ids[0]})).encode())]):
+            self.real(mockkey,{"model":ids[0]})
+        self.assertTrue(m._endpoints[ids[0]].startswith(m.BACKUP))
+    def test_402_not_replayed(self):
+        fail=urllib.error.HTTPError("https://invalid",402,"mock",{},io.BytesIO(b"{}"))
+        with patch.object(m,"get_response",side_effect=fail) as req,patch.object(m,"visit",return_value="topup") as web:
+            with self.assertRaises(m.Unfunded):self.real(mockkey)
+            self.assertEqual(req.call_count,1)
+            web.assert_called_once_with("topup")
+    def test_paid_flag(self):
+        with patch.object(m,"visit",return_value="topup"),patch.object(m,"get_response",return_value=io.BytesIO(b'{"data":{"balance":5,"paid_active":false}}')):
+            with self.assertRaises(m.Unfunded):m.candidates(mockkey)
+            self.assertFalse(self.path.exists())
+            self.assertFalse(self.fake.called)
+    def test_402_during_chat(self):
+        fail=urllib.error.HTTPError("https://invalid",402,"mock",{},io.BytesIO(b"{}"))
+        with patch.object(m,"call",self.real),patch.object(m,"visit",return_value="topup"),patch.object(m,"get_response",side_effect=fail):
+            with self.assertRaises(m.Unfunded):m.setup(self.path,mockkey,ids)
+            self.assertFalse(self.path.exists())
+    def test_decline(self):
+        with self.assertRaises(m.Stop):m.candidates("invalid")
+        self.assertFalse(self.fake.called)
+    def test_no_retry_unauthorized(self):
+        for code in (401,403,429):
+            fail=urllib.error.HTTPError("https://invalid",code,"mock",{},io.BytesIO(b"{}"))
+            with patch.object(m,"get_response",side_effect=fail) as req,patch.object(m,"visit") as web:
+                with self.assertRaises(m.Stop):self.real(mockkey)
+                self.assertEqual(req.call_count,1)
+                web.assert_not_called()
+    def test_no_duplicate_charge(self):
+        with patch.object(m,"get_response",side_effect=TimeoutError()) as req:
+            with self.assertRaises(m.Stop):self.real(mockkey,{"model":ids[0]})
+            self.assertEqual(req.call_count,1)
+    def test_relay_key(self):
+        with patch.object(m.Path,"home",return_value=self.h):
+            token=m.setup(self.path,mockkey,ids[:1],relay=True).split("撤回编号 ")[1][:12]
+            row=json.loads(self.path.read_bytes())["models"][0]
+            self.assertEqual(row["url"],m.RELAY_URL)
+            self.assertNotEqual(row["apiKey"],mockkey)
+            self.assertEqual(m.relay_key(row["apiKey"],ids[0]),mockkey)
+            with self.assertRaises(m.Stop):m.relay_key(row["apiKey"],ids[1])
+            m.restore(self.path,token)
+            with self.assertRaises(m.Stop):m.relay_key(row["apiKey"],ids[0])
+    def test_no_renew(self):
+        with patch.object(m,"visit",return_value="topup") as visit:
+            m.topup_hint()
+            m.topup_hint()
+            visit.assert_called_once_with("topup")
+    def test_insufficient_payload(self):
+        for info in [{"error":{"message":"请先充值"}},{"error":{"type":"insufficient_quota"}},{"code":402},{"message":"未充值"}]:
+            self.assertTrue(m.quota(info))
+        self.assertFalse(m.quota({"choices":[{"message":{"content":"余额不足"}}]}))
+    def test_zero_cancel(self):
+        with patch.object(m,"visit",return_value="topup"),patch.object(m,"get_response",return_value=io.BytesIO(b'{"balance":0}')):
+            self.assertIsNone(m.retry_until_active(lambda:m.candidates(mockkey),lambda _:"Q"))
+            self.assertFalse(self.path.exists())
+    @patch.object(m,"check_balance",return_value=1)
+    def test_account(self,balance):
         self.assertEqual([v[0] for v in m.candidates(mockkey).values()],ids)
         self.fake.return_value={}
         self.fake.side_effect=lambda key:{"data":[{"id":ids[2]}]}

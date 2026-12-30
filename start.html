@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ai鲲算力 · 接入你的 AI 助手</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fd;color:#122340;font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;line-height:1.6}a{color:inherit;text-decoration:none}button{font:inherit;color:inherit;cursor:pointer;border:0}a:hover{text-decoration:underline}button:focus-visible,a:focus-visible{outline:3px solid #1d6ddd;outline-offset:3px}header,main,footer{width:min(1080px,91vw);margin:auto}
+header,nav,.brand,.panelhead,.low,.launch{display:flex;align-items:center;justify-content:space-between;gap:15px}.brand{font-weight:850;letter-spacing:-.6px;font-size:23px;gap:10px}header{height:90px}nav{font-size:14px;gap:26px}.navbtn{padding:9px 18px;border-radius:30px;background:#16233f;color:white}
+.hero{position:relative;overflow:hidden;border-radius:30px;background:radial-gradient(ellipse at 100% 110%,#405dd7,transparent 54%),linear-gradient(120deg,#0a1837,#152f72);color:white;padding:42px 46px 46px;display:grid;grid-template-columns:1fr 1.06fr;align-items:center;gap:36px;isolation:isolate}
+.orbit{position:absolute;bottom:-260px;left:-230px;width:900px;opacity:.55;z-index:-1}.kicker{display:flex;gap:9px;align-items:center;font-size:12px;letter-spacing:1.5px;color:#c9ddff;font-weight:600}.dot{width:8px;height:8px;border-radius:50%;background:#57e8cc}h1{font-size:clamp(39px,4.3vw,60px);line-height:1.23;letter-spacing:-2px;margin:22px 0 20px}h1 span{color:#79efd5}.family{font-size:17px;font-weight:600;color:#e5edff;word-spacing:3px}.offer{font-size:14px;color:#e0eaff;max-width:390px;margin:26px 0 4px;line-height:1.95}.small{font-size:12px;color:#c4d5f8}.panel{background:white;border-radius:22px;color:#13274a;padding:24px;box-shadow:0 16px 34px #0001;min-width:0}.panelhead{margin-bottom:18px}.panelhead strong{font-size:20px}.panelhead a,.low a{color:#2658c7;font-size:13px}
+.tabs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:3px;border-radius:13px;padding:4px;background:#edf1f9}.tabs button{font-size:14px;padding:8px 0;color:#546684;background:none;border-radius:10px}.tabs button[aria-pressed=true]{background:white;color:#154fc1;font-weight:700;box-shadow:0 2px 5px #14285518}
+#msg{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font-size:14px;user-select:all;min-height:170px;margin:16px 0;color:#334661}#copy{width:100%;padding:13px;color:#fff;background:#2158df;font-weight:bold;border-radius:12px;font-size:16px}#copy:hover{background:#1644bb}.low{gap:5px;margin-top:13px;font-size:12px;color:#61718b}.steps{margin:34px 0 26px;display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.step{border:1px solid #e3e9f5;border-radius:18px;background:#fff;display:flex;align-items:flex-start;padding:21px;gap:12px}.num{background:#e9f0ff;color:#2755ce;padding:4px 10px;border-radius:8px;font-size:14px;font-weight:750}.step b{display:block;font-size:17px}.step p{margin:5px 0 0;font-size:13px;color:#516480}.step:hover{border-color:#89a8e8;text-decoration:none}.tip{font-size:14px;background:#e5ecfa;border-radius:14px;padding:16px 22px;color:#34486f}.tip strong{color:#143a87}footer{padding:22px 0 45px;font-size:13px;color:#485d80}.launch{flex-wrap:wrap}details{margin:15px 0}summary{cursor:pointer}details p{max-width:800px}footer a{color:#2355bc}
+@media(max-width:840px){.hero{grid-template-columns:1fr;gap:24px;padding:28px}.steps{grid-template-columns:1fr;gap:9px;margin:20px 0}.step{padding:15px}.offer{max-width:none;margin:12px 0 0}#msg{min-height:0}.orbit{bottom:0}h1{margin:14px 0}header{height:74px}.family{font-size:15px}}
+@media(max-width:510px){header,main,footer{width:93vw}.brand{font-size:19px}.brand svg{width:32px}nav{gap:12px;font-size:12px}nav a:first-child{display:none}.navbtn{padding:7px 13px}.hero{padding:23px 15px;border-radius:22px}.lead{padding:0 4px}.panel{padding:16px;border-radius:16px}.panelhead strong{font-size:17px}.tabs button{font-size:12px}.low{flex-wrap:wrap}h1{letter-spacing:-1.5px;font-size:36px}.offer{font-size:13px}.family{font-size:14px}.tip{padding:14px;font-size:13px}}
+</style></head><body>
+<header><div class="brand"><svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="13" fill="#2356dc"/><path d="M6 19Q13 25 19 16T35 12Q27 12 26 22Q21 36 6 19" fill="white"/><path d="M9 13Q16 11 19 15Q15 21 9 13" fill="#72f1d9"/><circle cx="15" cy="23" r="1.4" fill="#2356dc"/></svg>ai鲲算力</div><nav><a href="https://aikun666.com/api/pricing?from=skill">模型与价格</a><a href="https://aikun666.com/api/console?from=skill-topup">充值</a><a class="navbtn" href="https://aikun666.com/api?from=skill">注册 / 登录</a></nav></header>
+<main>
+<section class="hero">
+<svg class="orbit" viewBox="0 0 900 700" fill="none" aria-hidden="true"><g stroke="#69cfff" stroke-width="1" transform="rotate(-22 450 350)"><ellipse cx="425" cy="380" rx="418" ry="190"/><ellipse cx="425" cy="380" rx="425" ry="166" opacity=".65"/><ellipse cx="425" cy="380" rx="420" ry="147" opacity=".42"/><ellipse cx="425" cy="380" rx="416" ry="128" opacity=".22"/></g></svg>
+<div class="lead"><div class="kicker"><span class="dot"></span> AIKUN666 &nbsp; / &nbsp; AGENT SKILL &nbsp; V1</div>
+<h1>一句话，接入<br><span>四家旗舰模型</span></h1>
+<div class="family">GPT · Claude · Gemini · Grok</div>
+<p class="offer">本平台无免费体验额度，充值后即可使用；按量付费不包月、无自动续费，$1（约 ¥7）起步，221+ 模型低至官价 3 折</p>
+<div class="small">具体价格、汇率与可用型号以账户页面为准。</div></div>
+<div class="panel">
+<div class="panelhead"><strong>发给你正在用的 AI</strong><a href="https://github.com/50438/gpt/tree/aikun666-skill">查看源码 ↗</a></div>
+<div class="tabs" aria-label="选择助手"><button aria-pressed="true">WorkBuddy</button><button aria-pressed="false">Codex</button><button aria-pressed="false">其他 Agent</button></div>
+<div id="msg"></div>
+<button id="copy">复制完整安装消息</button>
+<div class="low"><span id="notice" role="status">复制后，粘贴到桌面助手的对话框。</span><a href="https://raw.githubusercontent.com/50438/gpt/aikun666-skill/skill/install.zip" download="install.zip">下载 ZIP ↓</a></div>
+</div></section>
+<section class="steps">
+<a class="step" href="https://aikun666.com/api?from=skill"><span class="num">01</span><div><b>注册登录 ↗</b><p>用本人账号进入 ai鲲算力开放平台。</p></div></a>
+<a class="step" href="https://aikun666.com/api/console?from=skill-topup"><span class="num">02</span><div><b>先充 $1（约 ¥7）↗</b><p>在控制台点击「充值」，激活余额。</p></div></a>
+<a class="step" href="https://aikun666.com/api/console/keys?from=skill"><span class="num">03</span><div><b>新建 API 密钥 ↗</b><p>复制 sk- 开头的 Key，粘贴回本机向导。</p></div></a>
+</section>
+<div class="tip"><strong>严禁在聊天对话框发送 Key。</strong> 只在自己电脑的向导中填写。WorkBuddy 可导入自定义模型，其他支持本机脚本的 Agent 可按需调用。安装后需要授权执行，账号验证和模型测试可能产生费用。</div>
+</main>
+<footer><div class="launch"><span>需要帮助？售后 QQ 群 1056378062</span><a href="https://aikun666.com/api/console/usage?from=skill">查看使用日志 ↗</a></div>
+<details><summary>助手无法下载或打开向导，怎么办？</summary><p>下载 ZIP 后，在 WorkBuddy 的「技能 → 添加技能 → 上传技能」中导入。启用后发送「使用 aikun666 执行 auth」。需本人电脑有 Python 3.9+，图形向导依赖 Tk。无法弹窗时可在个人终端使用 auth --terminal。手动打开上方三个入口也可以完成注册、充值和创建 Key。凭据与备份可能在本机明文保存，请勿分享配置文件。</p></details></footer>
+<script>
+const link='https://raw.githubusercontent.com/50438/gpt/aikun666-skill/skill/install.zip';
+const prompts=['为本机 WorkBuddy 导入 GPT、Claude、Gemini、Grok 中我有权限的型号，保留原配置。','在本机 Codex 使用独立调用模式（auth --agent），保留原有默认模型。','在当前支持脚本的本机 Agent 使用独立调用模式（auth --agent），保留原有默认模型。'];
+const tabs=document.querySelectorAll('.tabs button'), msg=document.getElementById('msg'), note=document.getElementById('notice');
+function show(i){tabs.forEach((b,j)=>b.setAttribute('aria-pressed',i===j?'true':'false'));msg.textContent='请下载、检查并安装 ai鲲算力技能，安装后立即启动 auth。\n'+link+'\n'+prompts[i]+'请打开官网，引导我注册登录、先充值激活再创建 Key，由我在本机填写并确认费用。请勿在聊天里索取 Key。';note.textContent='复制后，粘贴到桌面助手的对话框。'}
+tabs.forEach((b,i)=>b.onclick=()=>show(i));show(0);
+document.getElementById('copy').onclick=async()=>{try{await navigator.clipboard.writeText(msg.textContent);note.textContent='已复制，请粘贴到助手对话框。'}catch(e){const r=document.createRange();r.selectNodeContents(msg);const s=getSelection();s.removeAllRanges();s.addRange(r);let ok=false;try{ok=document.execCommand('copy')}catch(e){}note.textContent=ok?'已复制，请粘贴到助手对话框。':'已选中，请手动复制。'}};
+</script></body></html>
